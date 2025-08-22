@@ -1,0 +1,346 @@
+
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>Test
+    Shelly</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            margin: 20px;
+        }
+        .config {
+            background: #f5f5f5;
+            padding: 15px;
+            border-radius: 5px;
+            margin-bottom: 20px;
+        }
+        .config label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+        }
+        .config input, .config select {
+            width: 300px;
+            padding: 8px;
+            border: 1px solid #ccc;
+            border-radius: 3px;
+            margin-bottom: 10px;
+        }
+        .config button {
+            background: #007bff;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 3px;
+            cursor: pointer;
+        }
+        .config button:hover {
+            background: #0056b3;
+        }
+        #startTest {
+            background: #28a745;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            margin-bottom: 20px;
+        }
+        #startTest:hover {
+            background: #218838;
+        }
+        #startTest:disabled {
+            background: #6c757d;
+            cursor: not-allowed;
+        }
+        .signature {
+            position: fixed;
+            bottom: 10px;
+            right: 15px;
+            font-size: 12px;
+            color: #666;
+            font-style: italic;
+            text-align: right;
+            z-index: 1000;
+        }
+        table {
+            border-collapse: collapse;
+            width: 100%;
+            margin-top: 1em;
+        }
+        th, td {
+            border: 1px solid #ccc;
+            padding: 0.5em;
+            text-align: left;
+        }
+        th {
+            background: #eee;
+        }
+        .status-ok {
+            color: #28a745;
+        }
+        .status-error {
+            color: #dc3545;
+        }
+    </style>
+</head>
+<body>
+    <h1>Test Shelly)</h1>
+    
+    <div class="config">
+        <label for="shellyModel">Modèle Shelly :</label>
+        <select id="shellyModel">
+            <option value="em">Shelly EM</option>
+            <option value="pro_em" selected>Shelly Pro EM</option>
+        </select>
+        
+        <label for="shellyIp">Adresse IP du Shelly :</label>
+        <input type="text" id="shellyIp" placeholder="192.168.1.27" value="">
+        <button onclick="sauvegarderIP()">Sauvegarder IP</button>
+    </div>
+
+    <button id="startTest" onclick="testerShelly()">Démarrer le test</button>
+
+    <table id="resultats">
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>Puissance lu (W)</th>
+                <th>Temps requête (ms)</th>
+                <th>Statut</th>
+            </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+
+    <div class="signature">59jag</div>
+    <script>
+        // Fonction pour vérifier si localStorage est disponible
+        function isLocalStorageAvailable() {
+            try {
+                return typeof(Storage) !== "undefined" && localStorage;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        // Charger l'IP sauvegardée au démarrage
+        document.addEventListener('DOMContentLoaded', function() {
+            if (isLocalStorageAvailable()) {
+                const ipSauvegardee = localStorage.getItem('shellyIP');
+                const modelSauvegarde = localStorage.getItem('shellyModel');
+                if (ipSauvegardee) {
+                    document.getElementById('shellyIp').value = ipSauvegardee;
+                }
+                if (modelSauvegarde) {
+                    document.getElementById('shellyModel').value = modelSauvegarde;
+                }
+            } else {
+                console.warn('localStorage n\'est pas disponible. Utilisez un serveur web pour la sauvegarde.');
+            }
+        });
+
+        function sauvegarderIP() {
+            const ip = document.getElementById('shellyIp').value.trim();
+            const model = document.getElementById('shellyModel').value;
+            if (!ip) {
+                alert('Veuillez entrer une adresse IP valide');
+                return;
+            }
+
+            if (isLocalStorageAvailable()) {
+                localStorage.setItem('shellyIP', ip);
+                localStorage.setItem('shellyModel', model);
+                alert('Adresse IP et modèle sauvegardés !');
+            } else {
+                alert('localStorage n\'est pas disponible.\nPour sauvegarder l\'IP, ouvrez ce fichier via un serveur web (ex: Live Server dans VS Code).\nL\'IP sera utilisée pour cette session.');
+            }
+        }
+
+        function getPowerValue(data, model) {
+            if (model === 'em') {
+                // Shelly EM : total_power directement
+                return data?.total_power ?? "inconnu";
+            } else {
+                // Shelly Pro EM : total_power directement
+                return data?.total_power ?? "inconnu";
+            }
+        }
+
+        async function testerShelly() {
+            const ip = document.getElementById('shellyIp').value.trim();
+            const model = document.getElementById('shellyModel').value;
+            
+            if (!ip) {
+                alert('Veuillez entrer l\'adresse IP du Shelly');
+                return;
+            }
+
+            const url = `http://${ip}/status`;
+            const tbody = document.querySelector("#resultats tbody");
+            const startButton = document.getElementById('startTest');
+            
+            tbody.innerHTML = ""; // Réinitialise le tableau
+            startButton.disabled = true;
+            startButton.textContent = "En attente d'un changement...";
+
+            // Variables pour suivre les changements de valeur
+            let valeurPrecedente = null;
+            let compteurValeur = 0;
+            let tempsDebutValeur = null;
+            let premierChangementDetecte = false;
+            let numeroMesure = 0;
+
+            // PHASE 1: Attendre le premier changement de valeur
+            while (!premierChangementDetecte) {
+                numeroMesure++;
+                let totalPower = "?";
+                let statut = "OK";
+                let statusClass = "status-ok";
+                
+                const debutRequete = performance.now();
+                
+                try {
+                    const response = await fetch(url, {
+                        method: 'GET'
+                    });
+
+                    if (!response.ok) {
+                        statut = `HTTP ${response.status}`;
+                        statusClass = "status-error";
+                    } else {
+                        const donnees = await response.json();
+                        totalPower = getPowerValue(donnees, model);
+                    }
+                } catch (err) {
+                    statut = "Erreur réseau";
+                    statusClass = "status-error";
+                }
+
+                const finRequete = performance.now();
+                const tempsRequete = (finRequete - debutRequete).toFixed(2);
+
+                // Ajouter la ligne de surveillance
+                const ligne = document.createElement("tr");
+                ligne.style.backgroundColor = "#f8f9fa";
+               
+
+                // Détecter un changement de valeur power
+                if (totalPower !== "?" && totalPower !== "inconnu" && statut === "OK") {
+                    if (valeurPrecedente !== null && valeurPrecedente !== totalPower) {
+                        // Premier changement détecté !
+                        premierChangementDetecte = true;
+                        
+                        // Ligne d'annonce du changement
+                        const ligneChangement = document.createElement("tr");
+                        ligneChangement.style.backgroundColor = "#d4edda";
+                        ligneChangement.style.fontWeight = "bold";
+                        
+                        // Initialiser pour le vrai test
+                        valeurPrecedente = totalPower;
+                        compteurValeur = 1;
+                        tempsDebutValeur = performance.now();
+                        startButton.textContent = "Test des 20 mesures...";
+                    } else if (valeurPrecedente === null) {
+                        // Première valeur valide
+                        valeurPrecedente = totalPower;
+                        compteurValeur = 1;
+                    }
+                }
+
+                if (!premierChangementDetecte) {
+                    await new Promise(resolve => setTimeout(resolve, 200));
+                }
+            }
+
+            // PHASE 2: Test officiel des 20 mesures
+            var nbtest=50;
+            for (let i = 1; i < nbtest; i++) {
+                let totalPower = "?";
+                let statut = "OK";
+                let statusClass = "status-ok";
+                
+                const debutRequete = performance.now();
+                
+                try {
+                    const response = await fetch(url, {
+                        method: 'GET'
+                    });
+
+                    if (!response.ok) {
+                        statut = `HTTP ${response.status}`;
+                        statusClass = "status-error";
+                    } else {
+                        const donnees = await response.json();
+                        totalPower = getPowerValue(donnees, model);
+                    }
+                } catch (err) {
+                    statut = "Erreur réseau";
+                    statusClass = "status-error";
+                }
+
+                const finRequete = performance.now();
+                const tempsRequete = (finRequete - debutRequete).toFixed(2);
+
+                // Détecter un changement de valeur power pendant le test
+                if (totalPower !== "?" && totalPower !== "inconnu" && statut === "OK") {
+                    if (valeurPrecedente !== totalPower) {
+                        // La valeur a changé, insérer une ligne récapitulative
+                        const tempsFinValeur = performance.now();
+                        const dureeTotaleValeur = ((tempsFinValeur - tempsDebutValeur) / 1000).toFixed(2);
+                        if (i>20)i=nbtest;
+                        const ligneRecap = document.createElement("tr");
+                        ligneRecap.style.backgroundColor = "#fff3cd";
+                        ligneRecap.style.fontWeight = "bold";
+                        ligneRecap.innerHTML = `
+                        <td colspan="2">Total </td>
+                        <td>${dureeTotaleValeur}s (${compteurValeur} mesures)</td>
+                        <td style="color: #856404;"></td>
+                        `;
+                        tbody.appendChild(ligneRecap);
+                        
+                        // Réinitialiser pour la nouvelle valeur
+                        valeurPrecedente = totalPower;
+                        compteurValeur = 1;
+                        tempsDebutValeur = performance.now();
+                    } else {
+                        // Même valeur, incrémenter le compteur
+                        compteurValeur++;
+                    }
+                }
+
+                // Ajouter la ligne de test officielle
+                if(i<nbtest){
+                const ligne = document.createElement("tr");
+                ligne.innerHTML = `
+                <td>${i}</td>
+                <td>${totalPower}</td>
+                <td>${tempsRequete}</td>
+                <td class="${statusClass}">${statut}</td>
+                `;
+                
+                tbody.appendChild(ligne);
+};
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+
+            // Insérer la ligne récapitulative finale
+            if (valeurPrecedente !== null && compteurValeur > 0) {
+                const tempsFinTest = performance.now();
+                const dureeTotaleFinale = ((tempsFinTest - tempsDebutValeur) / 1000).toFixed(2);
+                
+                const ligneRecapFinale = document.createElement("tr");
+                ligneRecapFinale.style.backgroundColor = "#d1ecf1";
+                ligneRecapFinale.style.fontWeight = "bold";
+                
+            }
+
+            startButton.disabled = false;
+            startButton.textContent = "Démarrer le test";
+        }
+    </script>
+</body>
+</html>
